@@ -77,6 +77,7 @@ def gen_timestamp_image(
     disable_text,
     file_name,
     rotate=False,
+    minute_digits=0,
 ):
     # New image
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -137,15 +138,14 @@ def gen_timestamp_image(
         if inner_radius > 0:
             draw.pieslice(inner_bbox, start_angle, end_angle, fill=(0, 0, 0, 0))
 
-    # Calculate the size required by the timestamp text.  We're going
-    # to use the actual width of the timestamp text, but for the height
-    # we'll normalize on the height needed to represent all the characters
-    # we might use.
     if not disable_text:
-        bbox = draw.textbbox((0, 0), timestamp, font)
-        text_width = bbox[2] - bbox[0]
-        bbox = draw.textbbox((0, 0), "0123456789:", font)
-        text_height = bbox[3] - bbox[1]
+        # Reserve one fixed-width column per digit, even for proportional fonts.
+        bounds = {ch: draw.textbbox((0, 0), ch, font) for ch in "0123456789:"}
+        widths = {ch: right - left for ch, (left, _, right, _) in bounds.items()}
+        digit_width = max(widths[ch] for ch in "0123456789")
+        blank_digits = max(0, minute_digits - len(timestamp.partition(":")[0]))
+        text_width = (len(timestamp) - 1 + blank_digits) * digit_width + widths[":"]
+        text_height = max(b[3] for b in bounds.values()) - min(b[1] for b in bounds.values())
 
         # Calculate the position of the text.  For a border on
         # edge-snapped positions, we'll use 5% of the smaller dimension.
@@ -179,17 +179,21 @@ def gen_timestamp_image(
         # Apply baselinement (positive moves up, negative moves down).
         text_y -= baseline
 
-        # Draw the shadow (if any).
-        if shadow_color is not None:
-            draw.text(
-                (text_x + shadow_offset, text_y + shadow_offset),
-                timestamp,
-                shadow_color,
-                font,
-            )
+        # Center each glyph in its column, accounting for its left bearing.
+        glyphs = []
+        x = text_x + blank_digits * digit_width
+        for ch in timestamp:
+            column_width = widths[":"] if ch == ":" else digit_width
+            glyph_x = x + (column_width - widths[ch]) / 2 - bounds[ch][0]
+            glyphs.append((glyph_x, ch))
+            x += column_width
 
-        # Draw the text.
-        draw.text((text_x, text_y), timestamp, font_color, font)
+        if shadow_color is not None:
+            for x, ch in glyphs:
+                draw.text((x + shadow_offset, text_y + shadow_offset), ch, shadow_color, font)
+
+        for x, ch in glyphs:
+            draw.text((x, text_y), ch, font_color, font)
 
     # Rotate the image if requested.
     if rotate:
@@ -376,6 +380,8 @@ def main():
     format = "%d:%02d"
     if num_minutes >= 10 and zeroes:
         format = "%02d:%02d"
+    # Keep the colon in place when --no-zeroes crosses from 10:00 to 9:59.
+    minute_digits = len(str(num_minutes - 1))
     num_images = num_minutes * 60
     filename_fmt = "%%0%dd-countdown-%%s.png" % (len(str(num_images)))
     index = 0
@@ -407,6 +413,7 @@ def main():
                 disable_text,
                 output_filename,
                 rotate,
+                minute_digits=minute_digits,
             )
             if verbose:
                 sys.stdout.write("done.\n")
